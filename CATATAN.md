@@ -21,3 +21,5 @@ Uji USB class-compliant OTG dengan HP nyata, daya/powered hub, deny permission, 
 - getApplication<Context>() tidak valid → AndroidViewModel membatasi tipe Application → ganti generic Application.
 - Nama detik bisa bentrok → gunakan createTempFile unik, kosongkan file, periksa rename final.
 - setPreferredDevice bukan bukti rute → cek actual route sebelum/sesudah read + listener fail-closed.
+## Status akhir
+APK release runner sukses (11 MB, signer CN=9droid Runner, SHA-256 ea62fef7…816c). GitHub Actions run 47291212223 HIJAU (3m47s), artifact app-debug. Repo: github.com/edulazycreator-beep/usb-recorder.
