@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.StatFs
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -44,6 +45,44 @@ class RecorderViewModel(app: Application) : AndroidViewModel(app) {
     val playPosition: StateFlow<Float> = _playPosition.asStateFlow()
 
     private var player: MediaPlayer? = null
+    private val prefs = app.getSharedPreferences("studio_pro", Context.MODE_PRIVATE)
+    private val _rate = MutableStateFlow(prefs.getInt("rate", 48000).takeIf { it in listOf(44100, 48000, 96000) } ?: 48000)
+    val rate: StateFlow<Int> = _rate.asStateFlow()
+    private val _channels = MutableStateFlow(prefs.getInt("channels", 2).takeIf { it in 1..2 } ?: 2)
+    val channels: StateFlow<Int> = _channels.asStateFlow()
+    private val _bits = MutableStateFlow(prefs.getInt("bits", 16).takeIf { it == 16 || (it == 24 && Build.VERSION.SDK_INT >= 31) } ?: 16)
+    val bits: StateFlow<Int> = _bits.asStateFlow()
+    private val _gainDb = MutableStateFlow(RecorderState.gainDb.coerceIn(-24f, 12f))
+    val gainDb: StateFlow<Float> = _gainDb.asStateFlow()
+
+    fun selectFormat(rate: Int = _rate.value, channels: Int = _channels.value, bits: Int = _bits.value) {
+        if (RecorderState.state.value.active) return
+        if (rate !in listOf(44100, 48000, 96000) || channels !in 1..2 || bits !in listOf(16, 24)) return
+        if (bits == 24 && Build.VERSION.SDK_INT < 31) {
+            becomeToast("PCM24 memerlukan Android 12 (API 31) atau lebih baru.")
+            return
+        }
+        _rate.value = rate
+        _channels.value = channels
+        _bits.value = bits
+        prefs.edit().putInt("rate", rate).putInt("channels", channels).putInt("bits", bits).apply()
+    }
+
+    fun setGainDb(value: Float) {
+        if (!value.isFinite()) return
+        val safe = value.coerceIn(-24f, 12f)
+        _gainDb.value = safe
+        RecorderState.gainDb = safe
+    }
+
+    /** Estimasi maksimum, dibatasi ruang yang tersedia dan ukuran data RIFF 32-bit. */
+    fun idleRemainingSeconds(): Long = try {
+        val bytesPerSecond = _rate.value.toLong() * _channels.value * (_bits.value / 8)
+        val folder = WavFiles.folder(getApplication())
+        val available = StatFs(folder.absolutePath).availableBytes
+        minOf((available - 16L * 1024 * 1024).coerceAtLeast(0L), 0xFFFFFF00L).coerceAtLeast(0L) / bytesPerSecond
+    } catch (_: Exception) { 0L }
+
 
     init {
         refreshDevices()
@@ -67,7 +106,7 @@ class RecorderViewModel(app: Application) : AndroidViewModel(app) {
         _inputs.value = list
         _usbConnected.value = list.any { it.isUsb }
         val usb = list.filter { it.isUsb }
-        if (_selectedId.value !in usb.map { it.id }) {
+        if (!RecorderState.state.value.active && _selectedId.value !in usb.map { it.id }) {
             _selectedId.value = usb.firstOrNull()?.id ?: -1
         }
         if (usb.isEmpty()) {
@@ -75,7 +114,7 @@ class RecorderViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun select(id: Int) = run { _selectedId.value = id }
+    fun select(id: Int) { if (!RecorderState.state.value.active) _selectedId.value = id }
 
     fun refreshRecordings() {
         val ctx = getApplication<Application>()
@@ -85,6 +124,11 @@ class RecorderViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startRecording() {
+        if (RecorderState.state.value.active) return
+        if (_bits.value == 24 && Build.VERSION.SDK_INT < 31) {
+            becomeToast("PCM24 memerlukan Android 12 (API 31) atau lebih baru.")
+            return
+        }
         val ctx = getApplication<Application>()
         val id = _selectedId.value
         if (id < 0) {
@@ -100,6 +144,9 @@ class RecorderViewModel(app: Application) : AndroidViewModel(app) {
         val intent = Intent(ctx, RecorderService::class.java).apply {
             action = "start"
             putExtra("device", id)
+            putExtra("rate", _rate.value)
+            putExtra("channels", _channels.value)
+            putExtra("bits", _bits.value)
         }
         try { ctx.startForegroundService(intent) } catch (e: Exception) { becomeToast("Tidak dapat memulai layanan. Buka aplikasi dan periksa izin mikrofon: ${e.message}") }
     }

@@ -9,7 +9,7 @@ import android.media.AudioManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +57,17 @@ fun HomeScreen(model: RecorderViewModel = viewModel(), onStart: () -> Unit = {},
     val playing by model.playingId.collectAsStateWithLifecycle()
     val playProgress by model.playPosition.collectAsStateWithLifecycle()
     val session by RecorderState.state.collectAsStateWithLifecycle()
+    val rate by model.rate.collectAsStateWithLifecycle()
+    val channels by model.channels.collectAsStateWithLifecycle()
+    val bits by model.bits.collectAsStateWithLifecycle()
+    val gainDb by model.gainDb.collectAsStateWithLifecycle()
+    var idleRemaining by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(rate, channels, bits, session.active) {
+        if (!session.active) while (true) {
+            idleRemaining = model.idleRemainingSeconds()
+            delay(5000)
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     var showPicker by remember { mutableStateOf(false) }
     var exportRecording by remember { mutableStateOf<Recording?>(null) }
@@ -62,6 +75,7 @@ fun HomeScreen(model: RecorderViewModel = viewModel(), onStart: () -> Unit = {},
         if (uri != null) exportRecording?.let { model.export(it, uri) }
         exportRecording = null
     }
+    LaunchedEffect(session.active) { if (!session.active) model.refreshDevices() }
     DisposableEffect(context) {
         val manager = context.getSystemService(AudioManager::class.java)
         val callback = object : AudioDeviceCallback() {
@@ -103,9 +117,9 @@ fun HomeScreen(model: RecorderViewModel = viewModel(), onStart: () -> Unit = {},
                         Spacer(Modifier.width(8.dp))
                         Text(if (usbConnected) "USB INPUT READY" else "USB INPUT OFFLINE", style = MaterialTheme.typography.labelMedium, color = if (usbConnected) Mint else Danger, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { model.refreshDevices() }) { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Pindai") }
+                        TextButton(onClick = { model.refreshDevices() }, enabled = !session.active) { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Pindai") }
                     }
-                    Surface(shape = RoundedCornerShape(18.dp), color = Panel, modifier = Modifier.fillMaxWidth().clickable { showPicker = true }) {
+                    Surface(shape = RoundedCornerShape(18.dp), color = Panel, modifier = Modifier.fillMaxWidth().clickable(enabled = !session.active) { showPicker = true }) {
                         Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Usb, null, tint = Mint)
                             Spacer(Modifier.width(14.dp))
@@ -121,9 +135,30 @@ fun HomeScreen(model: RecorderViewModel = viewModel(), onStart: () -> Unit = {},
                 }
             }
             item {
+                Surface(shape = RoundedCornerShape(18.dp), color = Panel) {
+                    Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("STUDIO PRO • FORMAT WAV", color = Mint, style = MaterialTheme.typography.labelMedium)
+                        FormatSelector("Sample rate", listOf(44100, 48000, 96000), rate, !session.active,
+                            label = { if (it == 44100) "44.1 kHz" else "${it / 1000} kHz" },
+                            onSelect = { model.selectFormat(rate = it) })
+                        FormatSelector("Kanal", listOf(1, 2), channels, !session.active,
+                            label = { if (it == 1) "Mono" else "Stereo" },
+                            onSelect = { model.selectFormat(channels = it) })
+                        FormatSelector("Bit depth", listOf(16, 24), bits, !session.active,
+                            optionEnabled = { it != 24 || Build.VERSION.SDK_INT >= 31 },
+                            label = { "$it bit" }, onSelect = { model.selectFormat(bits = it) })
+                        if (Build.VERSION.SDK_INT < 31) Text("24 bit memerlukan Android 12 / API 31+.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Text("Format harus didukung persis oleh input; jika gagal, rekaman dibatalkan tanpa fallback format.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Text("Android dapat melakukan resampling. Tidak ada jaminan bit-perfect atau native rate perangkat.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            item {
                 Surface(shape = RoundedCornerShape(24.dp), color = Panel) {
                     Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            RecordingRing(session.active && !session.paused)
+                            Spacer(Modifier.width(10.dp))
                             Text("RECORDING DECK", style = MaterialTheme.typography.labelMedium, color = Muted, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.weight(1f))
                             Text(if (session.active) if (session.paused) "● PAUSED" else "● REC" else "STANDBY", color = if (session.active) Danger else Mint, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
@@ -133,11 +168,29 @@ fun HomeScreen(model: RecorderViewModel = viewModel(), onStart: () -> Unit = {},
                             Row {
                                 Text("INPUT LEVEL", style = MaterialTheme.typography.labelSmall, color = Muted)
                                 Spacer(Modifier.weight(1f))
-                                Text(if (session.active) if (session.level > 0f) "%.1f dBFS".format(20 * kotlin.math.log10(session.level)) else "−∞ dBFS" else "— dBFS", style = MaterialTheme.typography.labelSmall, color = Mint)
+                                Text(if (session.active && !session.paused) "%.1f dBFS".format(session.dbfs) else "— dBFS", style = MaterialTheme.typography.labelSmall, color = if (session.clipped) Danger else Mint)
+                                Spacer(Modifier.width(8.dp))
+                                Text("CLIP", style = MaterialTheme.typography.labelSmall, color = if (session.active && session.clipped) Danger else Muted.copy(alpha = 0.4f))
                             }
-                            LinearProgressIndicator(progress = { session.level.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(13.dp).clip(RoundedCornerShape(6.dp)), color = if (session.level > 0.88f) Danger else Mint, trackColor = Color(0xFF303A3D))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { listOf("-∞", "-30", "-18", "-12", "-6", "0").forEach { Text(it, style = MaterialTheme.typography.labelSmall, color = Muted) } }
+                            LinearProgressIndicator(progress = { if (session.active && !session.paused) ((session.dbfs + 96f) / 96f).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth().height(13.dp).clip(RoundedCornerShape(6.dp)), color = if (session.clipped) Danger else Mint, trackColor = Color(0xFF303A3D))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { listOf("-96", "-72", "-48", "-24", "0 dBFS").forEach { Text(it, style = MaterialTheme.typography.labelSmall, color = Muted) } }
                         }
+                        LiveWaveform(if (session.active && !session.paused) session.waveform else emptyList(), session.clipped)
+                        Column {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("DIGITAL GAIN", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                Text("%+.1f dB".format(gainDb), color = Mint, style = MaterialTheme.typography.labelMedium)
+                            }
+                            Slider(value = gainDb, onValueChange = model::setGainDb, valueRange = -24f..12f)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("−24 dB", color = Muted, style = MaterialTheme.typography.labelSmall)
+                                TextButton(onClick = { model.setGainDb(0f) }) { Text("Reset 0 dB") }
+                                Text("+12 dB", color = Muted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text("Gain digital bukan gain preamp. Tidak dapat memperbaiki clipping hardware; turunkan gain pada interface jika input terdistorsi.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("Estimasi sisa: ${formatClock((if (session.active) session.remainingSeconds else idleRemaining).coerceAtLeast(0L))} • batas storage / RIFF", color = Mint, style = MaterialTheme.typography.bodySmall)
+                        Text(if (session.active) "Format aktual: ${session.format.ifBlank { "Menunggu verifikasi…" }}" else "Format diminta: ${rate / 1000f} kHz • ${if (channels == 2) "Stereo" else "Mono"} • PCM$bits", color = Muted, style = MaterialTheme.typography.bodySmall)
                         if (session.active) Text(session.route.ifBlank { session.message }, color = Muted, style = MaterialTheme.typography.bodySmall)
                         else Text(session.message, color = if (session.message.contains("gagal", true) || session.message.contains("terputus", true)) Danger else Muted, style = MaterialTheme.typography.bodySmall)
                         if (!session.active) {
@@ -177,10 +230,10 @@ fun HomeScreen(model: RecorderViewModel = viewModel(), onStart: () -> Unit = {},
                     onExport = { exportRecording = recording; exportLauncher.launch(recording.name) })
             }
             item { TextButton(onClick = onAskNotifications) { Text("Aktifkan notifikasi kontrol rekaman") } }
-            item { Text("WAV PCM16 • disimpan di aplikasi • ekspor melalui folder pilihan atau bagikan file", style = MaterialTheme.typography.labelSmall, color = Muted) }
+            item { Text("WAV PCM16 / PCM24 • disimpan di aplikasi • ekspor melalui folder pilihan atau bagikan file", style = MaterialTheme.typography.labelSmall, color = Muted) }
         }
     }
-    if (showPicker) AlertDialog(onDismissRequest = { showPicker = false }, title = { Text("Pilih input USB") }, text = {
+    if (showPicker && !session.active) AlertDialog(onDismissRequest = { showPicker = false }, title = { Text("Pilih input USB") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val usb = inputs.filter { it.isUsb }
             if (usb.isEmpty()) Text("Belum ada input USB. Pastikan OTG aktif dan perangkat dikenali Android.")
@@ -195,6 +248,58 @@ fun HomeScreen(model: RecorderViewModel = viewModel(), onStart: () -> Unit = {},
             }
         }
     }, confirmButton = { TextButton(onClick = { showPicker = false }) { Text("Tutup") } })
+}
+
+@Composable
+private fun FormatSelector(
+    title: String, options: List<Int>, selected: Int, enabled: Boolean,
+    optionEnabled: (Int) -> Boolean = { true }, label: (Int) -> String, onSelect: (Int) -> Unit
+) {
+    Column {
+        Text(title, color = Muted, style = MaterialTheme.typography.labelSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { value ->
+                FilterChip(selected = value == selected, onClick = { onSelect(value) },
+                    enabled = enabled && optionEnabled(value), label = { Text(label(value)) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingRing(recording: Boolean) {
+    // Only run the infinite animation during actual recording, not standby/pause.
+    val pulse = if (recording) {
+        val transition = rememberInfiniteTransition(label = "Recording pulse")
+        val value by transition.animateFloat(initialValue = 0.25f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "Ring alpha")
+        value
+    } else 0.25f
+    Canvas(Modifier.size(24.dp)) {
+        drawCircle(if (recording) Danger.copy(alpha = pulse) else Muted, style = Stroke(2.dp.toPx()))
+        drawCircle(if (recording) Danger else Muted, radius = 5.dp.toPx())
+    }
+}
+
+@Composable
+private fun LiveWaveform(samples: List<Float>, clipped: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("LIVE WAVEFORM • PCM", style = MaterialTheme.typography.labelSmall, color = Muted)
+        Canvas(Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(12.dp)).background(Ink)) {
+            val middle = size.height / 2f
+            drawLine(Muted.copy(alpha = 0.3f), Offset(0f, middle), Offset(size.width, middle))
+            // Real service samples only: no generated waveform while idle or paused.
+            if (samples.isNotEmpty()) {
+                val step = size.width / samples.size
+                samples.forEachIndexed { index, sample ->
+                    val amplitude = if (sample.isFinite()) kotlin.math.abs(sample).coerceIn(0f, 1f) else 0f
+                    val height = amplitude * middle
+                    val x = (index + 0.5f) * step
+                    drawLine(if (clipped) Danger else Mint, Offset(x, middle - height), Offset(x, middle + height), strokeWidth = step.coerceIn(1f, 4f))
+                }
+            }
+        }
+    }
 }
 
 @Composable

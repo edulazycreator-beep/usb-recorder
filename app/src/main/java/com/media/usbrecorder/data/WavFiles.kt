@@ -14,6 +14,7 @@ data class Recording(
     val durationMs: Long,
     val sampleRate: Int,
     val channels: Int,
+    val bits: Int,
     val modified: Long
 ) {
     val durationLabel: String
@@ -30,7 +31,7 @@ data class Recording(
         }
 
     val formatLabel: String
-        get() = "${sampleRate / 1000f} kHz • ${if (channels == 1) "Mono" else "Stereo"} • PCM16"
+        get() = "${sampleRate / 1000f} kHz • ${if (channels == 1) "Mono" else "Stereo"} • PCM$bits"
 }
 
 object WavFiles {
@@ -57,6 +58,7 @@ object WavFiles {
     private fun File.toRecording(): Recording {
         var rate = 48000
         var channels = 2
+        var bits = 16
         var dataSize = 0L
         try {
             RandomAccessFile(this, "r").use { raf ->
@@ -64,6 +66,7 @@ object WavFiles {
                 if (raf.read(header) == 44) {
                     val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
                     channels = buf.getShort(22).toInt().coerceAtLeast(1)
+                    bits = buf.getShort(34).toInt().takeIf { it in listOf(16,24) } ?: 16
                     rate = buf.getInt(24).coerceAtLeast(8000)
                     dataSize = buf.getInt(40).toLong() and 0xFFFFFFFFL
                     if (dataSize == 0L) dataSize = (raf.length() - 44).coerceAtLeast(0)
@@ -71,7 +74,7 @@ object WavFiles {
             }
         } catch (_: Exception) {
         }
-        val duration = if (rate > 0 && channels > 0) dataSize * 1000 / (rate.toLong() * channels * 2) else 0L
-        return Recording(this, name, length(), duration, rate, channels, lastModified())
+        val duration = if (rate > 0 && channels > 0) dataSize * 1000 / (rate.toLong() * channels * (bits/8)) else 0L
+        return Recording(this, name, length(), duration, rate, channels, bits, lastModified())
     }
 }
